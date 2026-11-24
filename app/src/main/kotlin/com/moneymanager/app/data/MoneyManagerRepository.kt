@@ -1,5 +1,6 @@
 package com.moneymanager.app.data
 
+import com.moneymanager.app.data.local.dao.AlertRuleDao
 import com.moneymanager.app.data.local.dao.InsightsDao
 import com.moneymanager.app.data.local.dao.MoneyManagerDao
 import com.moneymanager.app.data.local.entity.AccountEntity
@@ -7,6 +8,8 @@ import com.moneymanager.app.data.local.entity.AccountType
 import com.moneymanager.app.data.local.entity.AccountTypeDefaults
 import com.moneymanager.app.data.local.entity.AccountTypeEntity
 import com.moneymanager.app.data.local.entity.AccountWithCurrency
+import com.moneymanager.app.data.local.entity.AlertRuleDefaults
+import com.moneymanager.app.data.local.entity.AlertRuleEntity
 import com.moneymanager.app.data.local.entity.resolvedAccountTypeUid
 import com.moneymanager.app.data.local.entity.resolvedIsLiability
 import com.moneymanager.app.data.local.entity.CategoryEntity
@@ -44,9 +47,19 @@ enum class AccountDeleteOutcome {
     ARCHIVED
 }
 
+data class RuleEvaluationSnapshot(
+    val rules: List<AlertRuleEntity>,
+    val accounts: List<AccountWithCurrency>,
+    val accountTypes: List<AccountTypeEntity>,
+    val categories: List<CategoryEntity>,
+    val currencies: List<CurrencyEntity>,
+    val transactions: List<TransactionEntity>
+)
+
 class MoneyManagerRepository(
     private val dao: MoneyManagerDao,
-    private val insightsDao: InsightsDao? = null
+    private val insightsDao: InsightsDao? = null,
+    private val alertRuleDao: AlertRuleDao? = null
 ) {
 
     // --- Currencies ---
@@ -271,7 +284,7 @@ class MoneyManagerRepository(
         return dao.getTransactionsByDateRange(startTime, endTime)
     }
 
-    suspend fun saveTransaction(transaction: TransactionEntity, tags: List<TagEntity> = emptyList()) {
+    suspend fun saveTransaction(transaction: TransactionEntity, tags: List<TagEntity> = emptyList()): TransactionEntity {
         val preSanitized = when (transaction.type) {
             TransactionType.EXPENSE, TransactionType.INCOME -> {
                 transaction.copy(
@@ -336,13 +349,15 @@ class MoneyManagerRepository(
         }
 
         dao.saveTransactionWithTags(finalTx, tags)
+        return finalTx
     }
 
-    suspend fun deleteTransaction(uid: String) {
+    suspend fun deleteTransaction(uid: String): TransactionEntity {
         val existing = dao.getTransactionById(uid)
         require(existing != null && !existing.transaction.isDeleted) { "Transaction not found or already deleted" }
         dao.softDeleteTransaction(uid)
         dao.deleteTagsForTransaction(uid)
+        return existing.transaction
     }
 
     // --- Approach A: Net Worth Calculation Flow ---
@@ -384,7 +399,7 @@ class MoneyManagerRepository(
         currentBalance: Double,
         targetBalance: Double,
         note: String = "Balance Adjustment"
-    ) {
+    ): TransactionEntity? {
         val typeEntity = dao.getAccountTypeById(account.resolvedAccountTypeUid)
         val diff = NetWorthCalculator.computeAdjustmentDifference(
             account = account,
@@ -392,7 +407,7 @@ class MoneyManagerRepository(
             targetNativeBalance = targetBalance,
             isLiabilityOverride = typeEntity?.isLiability
         )
-        if (Math.abs(diff) < 0.0001) return
+        if (Math.abs(diff) < 0.0001) return null
 
         val baseDiff = diff * currency.rateToBase
         val tx = TransactionEntity(
@@ -408,6 +423,7 @@ class MoneyManagerRepository(
             timestamp = System.currentTimeMillis()
         )
         dao.insertTransaction(tx)
+        return tx
     }
 
     // --- 1-Tap Credit Card Bill Payment ---
@@ -418,7 +434,7 @@ class MoneyManagerRepository(
         currencyUid: String,
         rateToBase: Double = 1.0,
         note: String = "Credit Card Bill Payment"
-    ) {
+    ): TransactionEntity {
         require(amount.isFinite() && amount > 0.0) { "Payment amount must be greater than zero" }
         require(fromAccountUid.isNotBlank()) { "Payment source account must be specified" }
         require(creditCardUid.isNotBlank()) { "Target credit card must be specified" }
@@ -449,6 +465,7 @@ class MoneyManagerRepository(
             timestamp = System.currentTimeMillis()
         )
         dao.insertTransaction(tx)
+        return tx
     }
 
     // --- SQLite Database Backup & Restore ---
@@ -457,12 +474,58 @@ class MoneyManagerRepository(
     }
 
     suspend fun restoreDatabase(context: Context, sourceUri: Uri): BackupRestoreResult {
-        val result = SqliteBackupManager.restoreFromSqliteFile(context, sourceUri, dao)
+        val result = SqliteBackupManager.restoreFromSqliteFile(context, sourceUri, dao, alertRuleDao)
         if (result.success) {
             insightsDao?.clearAllInsights()
             insightsDao?.clearInsightTransactionCrossRefs()
         }
         return result
+    }
+
+    // --- Notification Alert Rules ---
+    val allAlertRules: Flow<List<AlertRuleEntity>> =
+        alertRuleDao?.getAllRules() ?: flowOf(emptyList())
+
+    suspend fun ensureDefaultAlertRules() {
+        alertRuleDao?.insertRulesIfMissing(AlertRuleDefaults.defaultEntities())
+    }
+
+    suspend fun saveAlertRule(rule: AlertRuleEntity) {
+        alertRuleDao?.insertRule(rule)
+    }
+
+    suspend fun deleteAlertRule(rule: AlertRuleEntity) {
+        require(!rule.isSystemDefault) { "Default global rules cannot be deleted; disable them instead" }
+        alertRuleDao?.deleteRule(rule)
+    }
+
+    suspend fun updateAlertRuleTriggerState(uid: String, lastTriggeredKey: String?, lastTriggeredAt: Long?) {
+        alertRuleDao?.updateTriggerState(uid, lastTriggeredKey, lastTriggeredAt)
+    }
+
+    suspend fun getRuleEvaluationSnapshot(): RuleEvaluationSnapshot {
+        val rules = alertRuleDao?.getAllRulesRaw() ?: emptyList()
+        val currencies = dao.getAllCurrenciesRaw()
+        val currenciesMap = currencies.associateBy { it.uid }
+        val rawAccounts = dao.getAllAccountsRaw()
+        val accountsMap = rawAccounts.associateBy { it.uid }
+        val fallbackCurrency = currencies.firstOrNull { it.isMainCurrency } ?: currencies.firstOrNull()
+        val accountsWithCurrency = rawAccounts.mapNotNull { acc ->
+            val curr = currenciesMap[acc.currencyUid] ?: fallbackCurrency ?: return@mapNotNull null
+            AccountWithCurrency(
+                account = acc,
+                currency = curr,
+                parentAccount = acc.linkedParentAccountUid?.let { accountsMap[it] }
+            )
+        }
+        return RuleEvaluationSnapshot(
+            rules = rules,
+            accounts = accountsWithCurrency,
+            accountTypes = dao.getAllAccountTypesRaw(),
+            categories = dao.getAllCategoriesRaw(),
+            currencies = currencies,
+            transactions = dao.getAllRawTransactions()
+        )
     }
 
     // --- Insights & Recurrence ---

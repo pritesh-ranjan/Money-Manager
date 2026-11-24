@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Refresh
@@ -80,6 +81,7 @@ enum class SettingsSubScreen {
     TAGS,
     BACKUP,
     INSIGHTS_CONFIG,
+    RULES,
     GMAIL_IMPORTER,
     PDF_PASSWORDS
 }
@@ -101,6 +103,7 @@ fun ManageScreen(
     val allTags by viewModel.allTags.collectAsState()
     val currentThemeMode by ThemePreferenceManager.themeMode.collectAsState()
     val gmailSyncState by viewModel.gmailSyncState.collectAsState()
+    val alertRules by viewModel.alertRules.collectAsState()
 
     var currentSubScreen by remember { mutableStateOf(externalSubScreen ?: SettingsSubScreen.ROOT) }
     LaunchedEffect(externalSubScreen) {
@@ -374,6 +377,25 @@ fun ManageScreen(
                                     )
                                 },
                                 onClick = { currentSubScreen = SettingsSubScreen.INSIGHTS_CONFIG }
+                            )
+
+                            OneUiInsetDivider(startIndent = 52.dp)
+
+                            val enabledRulesCount = alertRules.count { it.isEnabled }
+                            OneUiListRow(
+                                title = "Rules",
+                                subtitle = if (enabledRulesCount > 0) {
+                                    "$enabledRulesCount active rule${if (enabledRulesCount == 1) "" else "s"}"
+                                } else {
+                                    "Notifications for balances, text & spend limits"
+                                },
+                                leadingContent = {
+                                    OneUiIconBadge(
+                                        icon = Icons.Default.NotificationsActive,
+                                        backgroundColor = OneUiTheme.colors.badgeOrange
+                                    )
+                                },
+                                onClick = { currentSubScreen = SettingsSubScreen.RULES }
                             )
                         }
                     }
@@ -1418,6 +1440,13 @@ fun ManageScreen(
                     }
                 }
             }
+        }
+
+        SettingsSubScreen.RULES -> {
+            RulesScreen(
+                viewModel = viewModel,
+                onBack = { currentSubScreen = SettingsSubScreen.ROOT }
+            )
         }
 
         SettingsSubScreen.GMAIL_IMPORTER -> {

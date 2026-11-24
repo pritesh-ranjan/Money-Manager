@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.moneymanager.app.data.local.dao.AlertRuleDao
 import com.moneymanager.app.data.local.dao.GmailImportDao
 import com.moneymanager.app.data.local.dao.GmailSyncDao
 import com.moneymanager.app.data.local.dao.InsightsDao
@@ -14,6 +15,8 @@ import com.moneymanager.app.data.local.entity.AccountEntity
 import com.moneymanager.app.data.local.entity.AccountType
 import com.moneymanager.app.data.local.entity.AccountTypeDefaults
 import com.moneymanager.app.data.local.entity.AccountTypeEntity
+import com.moneymanager.app.data.local.entity.AlertRuleDefaults
+import com.moneymanager.app.data.local.entity.AlertRuleEntity
 import com.moneymanager.app.data.local.entity.CardStatementTransactionEntity
 import com.moneymanager.app.data.local.entity.CategoryEntity
 import com.moneymanager.app.data.local.entity.CategoryType
@@ -47,9 +50,10 @@ import java.util.UUID
         RecurrenceDecisionEntity::class,
         CardStatementTransactionEntity::class,
         GmailImportHistoryEntity::class,
-        GmailSyncStateEntity::class
+        GmailSyncStateEntity::class,
+        AlertRuleEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -59,6 +63,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun statementDao(): StatementDao
     abstract fun gmailImportDao(): GmailImportDao
     abstract fun gmailSyncDao(): GmailSyncDao
+    abstract fun alertRuleDao(): AlertRuleDao
 
     companion object {
         @Volatile
@@ -76,7 +81,8 @@ abstract class AppDatabase : RoomDatabase() {
                         Migrations.MIGRATION_2_3,
                         Migrations.MIGRATION_3_4,
                         Migrations.MIGRATION_4_5,
-                        Migrations.MIGRATION_5_6
+                        Migrations.MIGRATION_5_6,
+                        Migrations.MIGRATION_6_7
                     )
                     .addCallback(DatabaseCallback(scope))
                     .build()
@@ -92,13 +98,13 @@ abstract class AppDatabase : RoomDatabase() {
                 super.onCreate(db)
                 INSTANCE?.let { database ->
                     scope.launch(Dispatchers.IO) {
-                        seedInitialData(database.moneyManagerDao())
+                        seedInitialData(database.moneyManagerDao(), database.alertRuleDao())
                     }
                 }
             }
         }
 
-        private suspend fun seedInitialData(dao: MoneyManagerDao) {
+        private suspend fun seedInitialData(dao: MoneyManagerDao, alertRuleDao: AlertRuleDao) {
             // Seed Currencies
             val inr = CurrencyEntity(
                 uid = "CURRENCY_INR",
@@ -217,6 +223,7 @@ abstract class AppDatabase : RoomDatabase() {
                 CategoryEntity(UUID.randomUUID().toString(), "Dividends & Interest", CategoryType.INCOME, investRedeemCat.uid, "💵", 2)
             )
             dao.insertCategories(subCategories)
+            alertRuleDao.insertRulesIfMissing(AlertRuleDefaults.defaultEntities())
         }
     }
 }

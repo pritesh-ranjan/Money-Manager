@@ -5,17 +5,23 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import com.moneymanager.app.data.local.AppDatabase
+import com.moneymanager.app.data.local.dao.AlertRuleDao
 import com.moneymanager.app.data.local.dao.MoneyManagerDao
 import com.moneymanager.app.data.local.entity.AccountEntity
 import com.moneymanager.app.data.local.entity.AccountType
 import com.moneymanager.app.data.local.entity.AccountTypeDefaults
 import com.moneymanager.app.data.local.entity.AccountTypeEntity
+import com.moneymanager.app.data.local.entity.AlertRuleDefaults
+import com.moneymanager.app.data.local.entity.AlertRuleEntity
+import com.moneymanager.app.data.local.entity.AlertRuleType
 import com.moneymanager.app.data.local.entity.CardNetwork
 import com.moneymanager.app.data.local.entity.CategoryEntity
 import com.moneymanager.app.data.local.entity.CategoryType
 import com.moneymanager.app.data.local.entity.CurrencyEntity
 import com.moneymanager.app.data.local.entity.InstitutionEntity
 import com.moneymanager.app.data.local.entity.InstitutionKind
+import com.moneymanager.app.data.local.entity.RuleComparison
+import com.moneymanager.app.data.local.entity.RulePeriod
 import com.moneymanager.app.data.local.entity.TagEntity
 import com.moneymanager.app.data.local.entity.TransactionEntity
 import com.moneymanager.app.data.local.entity.TransactionTagCrossRef
@@ -111,7 +117,8 @@ object SqliteBackupManager {
     suspend fun restoreFromSqliteFile(
         context: Context,
         sourceUri: Uri,
-        dao: MoneyManagerDao
+        dao: MoneyManagerDao,
+        alertRuleDao: AlertRuleDao? = null
     ): BackupRestoreResult = withContext(Dispatchers.IO) {
         val tempFile = File(context.cacheDir, "restore_${System.currentTimeMillis()}.sqlite")
         try {
@@ -157,8 +164,8 @@ object SqliteBackupManager {
                 }
 
                 when {
-                    tableNames.contains("transactions") -> restoreNativeSchema(db, dao)
-                    tableNames.contains("INOUTCOME") -> restoreLegacySchema(db, dao)
+                    tableNames.contains("transactions") -> restoreNativeSchema(db, dao, alertRuleDao)
+                    tableNames.contains("INOUTCOME") -> restoreLegacySchema(db, dao, alertRuleDao)
                     else -> BackupRestoreResult(
                         success = false,
                         message = "Unrecognized SQLite file format. No compatible tables found."
@@ -183,7 +190,8 @@ object SqliteBackupManager {
     // Dynamic column-by-column restore of native Room tables for forward/backward compatibility
     private suspend fun restoreNativeSchema(
         db: SQLiteDatabase,
-        dao: MoneyManagerDao
+        dao: MoneyManagerDao,
+        alertRuleDao: AlertRuleDao? = null
     ): BackupRestoreResult {
         // 1. Currencies
         val currencies = mutableListOf<CurrencyEntity>()
@@ -467,6 +475,64 @@ object SqliteBackupManager {
             institutions = institutions
         )
 
+        if (alertRuleDao != null) {
+            val validCategoryUids = categories.map { it.uid }.toSet()
+            val restoredRules = mutableListOf<AlertRuleEntity>()
+            if (hasTable(db, "alert_rules")) {
+                db.rawQuery("SELECT * FROM alert_rules", null).use { c ->
+                    while (c.moveToNext()) {
+                        val uid = c.getStringOrDefault("uid", UUID.randomUUID().toString())
+                        val name = c.getStringOrDefault("name", "")
+                        val typeStr = c.getStringOrNull("type") ?: continue
+                        val type = try { AlertRuleType.valueOf(typeStr) } catch (_: Exception) { continue }
+                        val isEnabled = c.getIntOrDefault("isEnabled", 1) == 1
+                        val isSystemDefault = c.getIntOrDefault("isSystemDefault", 0) == 1
+                        val accountUid = c.getStringOrNull("accountUid")?.takeIf { it.isNotBlank() }
+                        val comparison = c.getStringOrNull("comparison")?.let { rawComp ->
+                            try { RuleComparison.valueOf(rawComp) } catch (_: Exception) { null }
+                        }
+                        val threshold = c.getDoubleOrNull("thresholdAmount")?.takeIf { it.isFinite() }
+                        val matchText = c.getStringOrNull("matchText")?.takeIf { it.isNotBlank() }
+                        val categoryUid = c.getStringOrNull("categoryUid")?.takeIf { it.isNotBlank() }
+                        val period = c.getStringOrNull("period")?.let { rawPeriod ->
+                            try { RulePeriod.valueOf(rawPeriod) } catch (_: Exception) { null }
+                        }
+                        val lastTriggeredKey = c.getStringOrNull("lastTriggeredKey")
+                        val lastTriggeredAtIdx = c.getColumnIndex("lastTriggeredAt")
+                        val lastTriggeredAt = if (lastTriggeredAtIdx >= 0 && !c.isNull(lastTriggeredAtIdx)) c.getLong(lastTriggeredAtIdx) else null
+                        val createdAt = c.getLongOrDefault("createdAt", System.currentTimeMillis())
+
+                        if (type == AlertRuleType.ACCOUNT_BALANCE && (accountUid == null || accountUid !in validAccountUids)) continue
+                        if (type == AlertRuleType.CATEGORY_SPEND && (categoryUid == null || categoryUid !in validCategoryUids)) continue
+
+                        restoredRules.add(
+                            AlertRuleEntity(
+                                uid = uid,
+                                name = name,
+                                type = type,
+                                isEnabled = isEnabled,
+                                isSystemDefault = isSystemDefault,
+                                accountUid = accountUid,
+                                comparison = comparison,
+                                thresholdAmount = threshold,
+                                matchText = matchText,
+                                categoryUid = categoryUid,
+                                period = period,
+                                lastTriggeredKey = lastTriggeredKey,
+                                lastTriggeredAt = lastTriggeredAt,
+                                createdAt = createdAt
+                            )
+                        )
+                    }
+                }
+            }
+            alertRuleDao.clearAllRules()
+            if (restoredRules.isNotEmpty()) {
+                alertRuleDao.insertRules(restoredRules)
+            }
+            alertRuleDao.insertRulesIfMissing(AlertRuleDefaults.defaultEntities())
+        }
+
         return BackupRestoreResult(
             success = true,
             message = "Restored ${transactions.size} transactions, ${accounts.size} accounts, and ${categories.size} categories.",
@@ -479,7 +545,8 @@ object SqliteBackupManager {
     // Seamless fallback for older SQLite backups
     private suspend fun restoreLegacySchema(
         db: SQLiteDatabase,
-        dao: MoneyManagerDao
+        dao: MoneyManagerDao,
+        alertRuleDao: AlertRuleDao? = null
     ): BackupRestoreResult {
         // Currencies
         val currencies = mutableListOf<CurrencyEntity>()
@@ -792,7 +859,12 @@ object SqliteBackupManager {
             tagCrossRefs = crossRefs,
             accountTypes = AccountTypeDefaults.defaultEntities()
         )
-    
+
+        if (alertRuleDao != null) {
+            alertRuleDao.clearAllRules()
+            alertRuleDao.insertRulesIfMissing(AlertRuleDefaults.defaultEntities())
+        }
+
         return BackupRestoreResult(
             success = true,
             message = "Restored ${transactions.size} transactions, ${accounts.size} accounts, and ${categories.size} categories.",

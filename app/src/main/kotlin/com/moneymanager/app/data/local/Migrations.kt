@@ -219,4 +219,49 @@ object Migrations {
             db.execSQL("ALTER TABLE `accounts` ADD COLUMN `cardNetwork` TEXT")
         }
     }
+
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS `alert_rules` (
+                    `uid` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `type` TEXT NOT NULL,
+                    `isEnabled` INTEGER NOT NULL,
+                    `isSystemDefault` INTEGER NOT NULL,
+                    `accountUid` TEXT,
+                    `comparison` TEXT,
+                    `thresholdAmount` REAL,
+                    `matchText` TEXT,
+                    `categoryUid` TEXT,
+                    `period` TEXT,
+                    `lastTriggeredKey` TEXT,
+                    `lastTriggeredAt` INTEGER,
+                    `createdAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`uid`)
+                )
+            """.trimIndent())
+
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_alert_rules_type` ON `alert_rules` (`type`)")
+
+            val defaults = listOf(
+                arrayOf<Any>("RULE_DEFAULT_CC_UTIL_30", "Credit card 30% cycle limit", "CREDIT_CARD_UTILIZATION", 1, 1, "ABOVE", 30.0, 0L),
+                arrayOf<Any>("RULE_DEFAULT_CC_UTIL_100", "Credit card 100% cycle limit", "CREDIT_CARD_UTILIZATION", 1, 1, "AT_OR_ABOVE", 100.0, 1L),
+                arrayOf<Any>("RULE_DEFAULT_GENERAL_ZERO_OVERDRAFT", "Zero balance or overspend", "ACCOUNT_LOW_OR_OVERDRAFT", 1, 1, "", 0.0, 2L)
+            )
+            defaults.forEachIndexed { idx, row ->
+                if (idx < 2) {
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `alert_rules` (`uid`, `name`, `type`, `isEnabled`, `isSystemDefault`, `comparison`, `thresholdAmount`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        row
+                    )
+                } else {
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `alert_rules` (`uid`, `name`, `type`, `isEnabled`, `isSystemDefault`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?)",
+                        arrayOf(row[0], row[1], row[2], row[3], row[4], row[7])
+                    )
+                }
+            }
+        }
+    }
 }

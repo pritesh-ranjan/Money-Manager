@@ -10,6 +10,7 @@ import com.moneymanager.app.data.MoneyManagerRepository
 import com.moneymanager.app.data.local.AppDatabase
 import com.moneymanager.app.data.local.entity.AccountEntity
 import com.moneymanager.app.data.local.entity.AccountWithCurrency
+import com.moneymanager.app.data.local.entity.AlertRuleEntity
 import com.moneymanager.app.data.local.entity.CategoryEntity
 import com.moneymanager.app.data.local.entity.CategoryType
 import com.moneymanager.app.data.local.entity.CategoryWithSubcategories
@@ -30,6 +31,8 @@ import com.moneymanager.app.domain.MonthlyMoneyStoryEngine
 import com.moneymanager.app.domain.NetWorthSummary
 import com.moneymanager.app.domain.insights.DetectorConfig
 import com.moneymanager.app.domain.insights.InsightPreferencesManager
+import com.moneymanager.app.domain.rules.RuleEvaluationEngine
+import com.moneymanager.app.notifications.RuleNotificationManager
 import com.moneymanager.app.work.InsightWorkScheduler
 import com.moneymanager.app.data.StatementRepository
 import com.moneymanager.app.data.local.entity.GmailImportHistoryEntity
@@ -123,7 +126,7 @@ data class TransactionFilterState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application, viewModelScope)
-    private val repository = MoneyManagerRepository(db.moneyManagerDao(), db.insightsDao())
+    private val repository = MoneyManagerRepository(db.moneyManagerDao(), db.insightsDao(), db.alertRuleDao())
     val statementRepository = StatementRepository(db.statementDao())
     val gmailImportDao = db.gmailImportDao()
     val gmailSyncDao = db.gmailSyncDao()
@@ -184,6 +187,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.ensureDefaultAccountTypes()
+            repository.ensureDefaultAlertRules()
         }
         loadPdfPasswords()
         loadOAuthCredentialsState()
@@ -363,6 +367,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allTags: StateFlow<List<TagEntity>> = repository.allTags
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val alertRules: StateFlow<List<AlertRuleEntity>> = repository.allAlertRules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val netWorth: StateFlow<NetWorthSummary?> = repository.netWorthSummary
@@ -704,7 +711,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     description = description,
                     timestamp = timestamp
                 )
-                repository.saveTransaction(tx, tags)
+                val savedTx = repository.saveTransaction(tx, tags)
+                evaluateAndNotifyRules(
+                    savedTransaction = savedTx,
+                    affectedAccountUids = listOfNotNull(savedTx.accountUid, savedTx.toAccountUid).toSet()
+                )
                 runAnalysisNow()
                 _uiMessage.value = UiMessage.Success("Transaction saved")
             } catch (e: Exception) {
@@ -716,7 +727,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteTransaction(uid: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                repository.deleteTransaction(uid)
+                val deletedTx = repository.deleteTransaction(uid)
+                evaluateAndNotifyRules(
+                    savedTransaction = null,
+                    affectedAccountUids = listOfNotNull(deletedTx.accountUid, deletedTx.toAccountUid).toSet()
+                )
                 runAnalysisNow()
                 _uiMessage.value = UiMessage.Success("Transaction deleted")
             } catch (e: Exception) {
@@ -729,7 +744,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun adjustBalance(account: AccountEntity, currency: CurrencyEntity, currentBalance: Double, targetBalance: Double) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                repository.adjustAccountBalance(account, currency, currentBalance, targetBalance)
+                val adjTx = repository.adjustAccountBalance(account, currency, currentBalance, targetBalance)
+                if (adjTx != null) {
+                    evaluateAndNotifyRules(
+                        savedTransaction = adjTx,
+                        affectedAccountUids = setOf(account.uid)
+                    )
+                }
                 _uiMessage.value = UiMessage.Success("Balance updated for ${account.name}")
             } catch (e: Exception) {
                 _uiMessage.value = UiMessage.Error("Failed to adjust balance: ${e.localizedMessage}")
@@ -745,13 +766,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val currUid = cardAcc?.currency?.uid ?: "CURRENCY_INR"
                 val rate = cardAcc?.currency?.rateToBase ?: 1.0
 
-                repository.payCreditCardBill(
+                val payTx = repository.payCreditCardBill(
                     fromAccountUid = fromAccountUid,
                     creditCardUid = cardSummary.accountUid,
                     amount = amount,
                     currencyUid = currUid,
                     rateToBase = rate,
                     note = "Payment: ${cardSummary.cardName}"
+                )
+                evaluateAndNotifyRules(
+                    savedTransaction = payTx,
+                    affectedAccountUids = setOf(fromAccountUid, cardSummary.accountUid)
                 )
                 _uiMessage.value = UiMessage.Success("Paid ${String.format("%.2f", amount)} towards ${cardSummary.cardName}")
             } catch (e: Exception) {
@@ -811,6 +836,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.saveAccount(account)
+                evaluateAndNotifyRules(
+                    savedTransaction = null,
+                    affectedAccountUids = setOf(account.uid)
+                )
                 _uiMessage.value = UiMessage.Success("Account '${account.name}' saved")
                 if (onResult != null) {
                     withContext(Dispatchers.Main) {
@@ -971,6 +1000,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDetectorConfig(config: DetectorConfig) {
         InsightPreferencesManager.updateConfig(config)
         runAnalysisNow()
+    }
+
+    // --- Notification Rules ---
+    fun saveAlertRule(rule: AlertRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                RuleEvaluationEngine.validateRule(rule)
+                val sanitized = rule.copy(
+                    name = rule.name.trim(),
+                    matchText = rule.matchText?.trim()?.takeIf { it.isNotEmpty() },
+                    lastTriggeredKey = null,
+                    lastTriggeredAt = null
+                )
+                repository.saveAlertRule(sanitized)
+                _uiMessage.value = UiMessage.Success("Rule saved")
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Failed to save rule: ${e.localizedMessage ?: e.message}")
+            }
+        }
+    }
+
+    fun toggleAlertRule(rule: AlertRuleEntity, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val updated = rule.copy(
+                    isEnabled = enabled,
+                    lastTriggeredKey = if (enabled) null else rule.lastTriggeredKey,
+                    lastTriggeredAt = if (enabled) null else rule.lastTriggeredAt
+                )
+                repository.saveAlertRule(updated)
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Failed to update rule: ${e.localizedMessage ?: e.message}")
+            }
+        }
+    }
+
+    fun deleteAlertRule(rule: AlertRuleEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.deleteAlertRule(rule)
+                _uiMessage.value = UiMessage.Success("Rule deleted")
+            } catch (e: Exception) {
+                _uiMessage.value = UiMessage.Error("Failed to delete rule: ${e.localizedMessage ?: e.message}")
+            }
+        }
+    }
+
+    private suspend fun evaluateAndNotifyRules(
+        savedTransaction: TransactionEntity? = null,
+        affectedAccountUids: Set<String> = emptySet()
+    ) {
+        val snapshot = repository.getRuleEvaluationSnapshot()
+        if (snapshot.rules.none { it.isEnabled }) return
+
+        val result = RuleEvaluationEngine.evaluate(
+            rules = snapshot.rules,
+            accounts = snapshot.accounts,
+            accountTypes = snapshot.accountTypes,
+            categories = snapshot.categories,
+            currencies = snapshot.currencies,
+            transactions = snapshot.transactions,
+            savedTransaction = savedTransaction,
+            affectedAccountUids = affectedAccountUids
+        )
+
+        result.stateUpdates.forEach { update ->
+            repository.updateAlertRuleTriggerState(
+                uid = update.ruleUid,
+                lastTriggeredKey = update.lastTriggeredKey,
+                lastTriggeredAt = update.lastTriggeredAt
+            )
+        }
+
+        val appContext = getApplication<Application>()
+        result.alerts.forEach { alert ->
+            RuleNotificationManager.showRuleAlert(appContext, alert)
+        }
     }
 
     // --- Gmail Statement Importer Actions ---
@@ -1167,7 +1273,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val currUid = fromAccount?.currency?.uid ?: toAccount.currencyUid
                 val rate = fromAccount?.currency?.rateToBase ?: 1.0
 
-                repository.payCreditCardBill(
+                val payTx = repository.payCreditCardBill(
                     fromAccountUid = fromAccountUid,
                     creditCardUid = toAccount.uid,
                     amount = amount,
@@ -1176,6 +1282,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     note = "Credit Card Bill Payment"
                 )
                 statementRepository.setStatementPaidStatus(summary.statementId, isPaid = true)
+                evaluateAndNotifyRules(
+                    savedTransaction = payTx,
+                    affectedAccountUids = setOf(fromAccountUid, toAccount.uid)
+                )
                 runAnalysisNow()
                 _uiMessage.value = UiMessage.Success("Paid bill of ₹${String.format(Locale.getDefault(), "%.2f", amount)} for ${summary.bankName}")
             } catch (e: Exception) {
@@ -1238,7 +1348,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .toInstant()
                         .toEpochMilli()
                 )
-                repository.saveTransaction(tx)
+                val savedTx = repository.saveTransaction(tx)
+                evaluateAndNotifyRules(
+                    savedTransaction = savedTx,
+                    affectedAccountUids = setOf(accountUid)
+                )
                 runAnalysisNow()
                 _uiMessage.value = UiMessage.Success("Added to ledger: ${stmtTx.cleanNarration}")
             } catch (e: Exception) {

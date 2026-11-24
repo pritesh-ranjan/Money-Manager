@@ -23,6 +23,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.moneymanager.app.data.local.entity.TransactionType
 import com.moneymanager.app.domain.AppLockManager
 import com.moneymanager.app.notifications.QuickAddNotificationManager
+import com.moneymanager.app.notifications.RuleNotificationManager
 import com.moneymanager.app.ui.main.MainScreen
 import com.moneymanager.app.ui.main.MainViewModel
 import com.moneymanager.app.ui.screens.AppLockScreen
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
     private fun ensurePersistentNotification() {
         QuickAddNotificationManager.ensureChannelCreated(this)
+        RuleNotificationManager.ensureChannelCreated(this)
         if (QuickAddNotificationManager.hasNotificationPermission(this)) {
             QuickAddNotificationManager.showPersistentNotification(this)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

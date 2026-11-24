@@ -15,18 +15,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.AccountBalance
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material.icons.filled.Stars
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,6 +49,7 @@ import com.moneymanager.app.data.local.entity.TransactionWithDetails
 import com.moneymanager.app.data.local.entity.institutionRequirement
 import com.moneymanager.app.data.local.entity.requiredInstitutionKind
 import com.moneymanager.app.data.local.entity.resolvedAccountTypeUid
+import com.moneymanager.app.data.local.entity.resolvedBaseType
 import com.moneymanager.app.data.local.entity.resolvedInstitutionName
 import com.moneymanager.app.data.local.entity.resolvedIsLiability
 import com.moneymanager.app.data.local.entity.resolvedTypeName
@@ -191,44 +186,71 @@ fun AccountsScreen(
                 }
             }
 
-            // 2. Grouped Account Islands (Screenshots 1 & 2 style with Circular Icon Badges & Inset Dividers)
+            // 2. Account-Type Grouped Account Islands with Cumulative Balances
             val balances = nw?.accountBalances ?: emptyList()
+            val mainCurrencySymbol = nw?.mainCurrency?.symbol ?: "₹"
+            val sections = groupAccountBalancesByType(
+                balances = balances,
+                accountTypes = allAccountTypes,
+                accountTypesMap = accountTypesMap
+            )
 
-            val groups = listOf(
-                Triple("Bank & Savings", Color(0xFF2B75FF) to Icons.Default.AccountBalance, balances.filter { it.account.accountType in listOf(AccountType.SAVINGS, AccountType.UPI_DEBIT) && !it.currency.isCustom }),
-                Triple("Cash & Wallets", Color(0xFF30B050) to Icons.Default.AccountBalanceWallet, balances.filter { it.account.accountType in listOf(AccountType.CASH, AccountType.WALLET) && !it.currency.isCustom }),
-                Triple("Credit Cards", Color(0xFF5E5CE6) to Icons.Default.CreditCard, balances.filter { it.account.accountType == AccountType.CREDIT_CARD && !it.currency.isCustom }),
-                Triple("Investments & Equity", Color(0xFF7B61FF) to Icons.Default.TrendingUp, balances.filter { it.account.accountType in listOf(AccountType.MUTUAL_FUNDS, AccountType.EQUITY, AccountType.INVESTMENT) && !it.currency.isCustom }),
-                Triple("Loyalty Points & Miles", Color(0xFFF26419) to Icons.Default.Stars, balances.filter { it.currency.isCustom }),
-                Triple("Loans & Other", Color(0xFF00B4D8) to Icons.Default.Savings, balances.filter { it.account.accountType in listOf(AccountType.LOAN, AccountType.OTHER) && !it.currency.isCustom })
-            ).filter { it.third.isNotEmpty() }
+            sections.forEach { section ->
+                item(key = "section_card_${section.typeUid}") {
+                    val (badgeIcon, badgeColor) = accountTypeVisuals(section.baseType)
+                    val cumulativeText = formatAccountBalanceText(
+                        balance = section.cumulativeBalanceBase,
+                        symbol = mainCurrencySymbol,
+                        isLiability = section.isLiability
+                    )
+                    val cumulativeColor = accountBalanceColor(
+                        balance = section.cumulativeBalanceBase,
+                        isLiability = section.isLiability
+                    )
 
-            groups.forEach { (sectionTitle, badgePair, items) ->
-                item(key = "section_card_$sectionTitle") {
                     OneUiCard {
-                        Text(
-                            text = sectionTitle,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = OneUiTheme.colors.textSecondary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 13.sp
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = section.title,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = OneUiTheme.colors.textSecondary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = cumulativeText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = cumulativeColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp
+                                ),
+                                maxLines = 1
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        items.forEachIndexed { index, balanceItem ->
+                        section.items.forEachIndexed { index, balanceItem ->
                             OneUiAccountBalanceRow(
                                 item = balanceItem,
-                                badgeColor = badgePair.first,
-                                badgeIcon = badgePair.second,
-                                typeDisplayName = balanceItem.account.resolvedTypeName(accountTypesMap),
+                                badgeColor = badgeColor,
+                                badgeIcon = badgeIcon,
+                                typeDisplayName = section.title,
                                 institutionName = balanceItem.account.resolvedInstitutionName(institutionsMap),
                                 isLiability = balanceItem.account.resolvedIsLiability(accountTypesMap),
                                 onClick = { selectedAccountUid = balanceItem.account.uid },
                                 onAdjustBalance = { showAdjustDialogFor = balanceItem }
                             )
 
-                            if (index < items.lastIndex) {
+                            if (index < section.items.lastIndex) {
                                 OneUiInsetDivider(startIndent = 52.dp)
                             }
                         }
@@ -1007,6 +1029,64 @@ fun OneUiAccountDetailScreen(
     }
 }
 
+internal data class AccountTypeSection(
+    val typeUid: String,
+    val title: String,
+    val baseType: AccountType,
+    val isLiability: Boolean,
+    val cumulativeBalanceBase: Double,
+    val items: List<AccountBalanceItem>
+)
+
+internal fun groupAccountBalancesByType(
+    balances: List<AccountBalanceItem>,
+    accountTypes: List<AccountTypeEntity>,
+    accountTypesMap: Map<String, AccountTypeEntity>
+): List<AccountTypeSection> {
+    if (balances.isEmpty()) return emptyList()
+
+    val groupedByTypeUid = balances.groupBy { it.account.resolvedAccountTypeUid }
+    val sections = mutableListOf<AccountTypeSection>()
+    val coveredTypeUids = HashSet<String>(accountTypes.size)
+
+    for (typeEntity in accountTypes) {
+        coveredTypeUids.add(typeEntity.uid)
+        val items = groupedByTypeUid[typeEntity.uid].orEmpty()
+        if (items.isNotEmpty()) {
+            sections.add(
+                AccountTypeSection(
+                    typeUid = typeEntity.uid,
+                    title = typeEntity.name,
+                    baseType = typeEntity.baseType,
+                    isLiability = typeEntity.isLiability,
+                    cumulativeBalanceBase = items.sumOf { it.baseBalance },
+                    items = items
+                )
+            )
+        }
+    }
+
+    // Fallback for any account whose type UID isn't in active accountTypes (e.g., deleted or legacy type)
+    for ((typeUid, items) in groupedByTypeUid) {
+        if (typeUid !in coveredTypeUids && items.isNotEmpty()) {
+            val sample = items.first().account
+            val typeEntity = accountTypesMap[typeUid]
+            sections.add(
+                AccountTypeSection(
+                    typeUid = typeUid,
+                    title = typeEntity?.name ?: sample.resolvedTypeName(accountTypesMap),
+                    baseType = typeEntity?.baseType ?: sample.resolvedBaseType(accountTypesMap),
+                    isLiability = typeEntity?.isLiability ?: sample.resolvedIsLiability(accountTypesMap),
+                    cumulativeBalanceBase = items.sumOf { it.baseBalance },
+                    items = items
+                )
+            )
+        }
+    }
+
+    return sections
+}
+
 internal fun formatAccountBalanceText(
     balance: Double,
     symbol: String,
@@ -1109,6 +1189,7 @@ fun OneUiAccountBalanceRow(
         }
 
         // Balance Column
+        Spacer(modifier = Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
             val balanceColor = accountBalanceColor(item.nativeBalance, isLiability)
 
