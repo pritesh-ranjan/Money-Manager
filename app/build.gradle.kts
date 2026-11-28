@@ -23,8 +23,8 @@ android {
     applicationId = "com.moneymanager.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 24
-    versionName = "2.0.15"
+    versionCode = 25
+    versionName = "2.0.16"
   }
 
   signingConfigs {
