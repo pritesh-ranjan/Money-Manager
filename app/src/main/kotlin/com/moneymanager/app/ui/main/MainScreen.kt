@@ -29,6 +29,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.moneymanager.app.data.local.entity.InstitutionKind
 import com.moneymanager.app.data.local.entity.TransactionType
 import com.moneymanager.app.data.local.entity.TransactionWithDetails
+import com.moneymanager.app.domain.RefundDraftBuilder
+import com.moneymanager.app.domain.TransactionPrefill
 import com.moneymanager.app.ui.screens.AccountsScreen
 import com.moneymanager.app.ui.screens.AddEditTransactionSheet
 import com.moneymanager.app.ui.screens.CreditCardsScreen
@@ -59,6 +61,7 @@ fun MainScreen(
     var showInsightsScreen by remember { mutableStateOf(false) }
     var initialSheetType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var editingTransaction by remember { mutableStateOf<TransactionWithDetails?>(null) }
+    var transactionPrefill by remember { mutableStateOf<TransactionPrefill?>(null) }
 
     fun navigateToSettings(subScreen: SettingsSubScreen) {
         pendingSettingsSubScreen = subScreen
@@ -69,6 +72,7 @@ fun MainScreen(
         if (quickAddType != null) {
             currentTab = BottomTab.TRANSACTIONS
             editingTransaction = null
+            transactionPrefill = null
             initialSheetType = quickAddType
             showAddTransactionSheet = true
             onQuickAddConsumed()
@@ -176,6 +180,7 @@ fun MainScreen(
                 FloatingActionButton(
                     onClick = {
                         editingTransaction = null
+                        transactionPrefill = null
                         initialSheetType = TransactionType.EXPENSE
                         showAddTransactionSheet = true
                     },
@@ -213,7 +218,17 @@ fun MainScreen(
                         viewModel = viewModel,
                         onEditTransaction = { item ->
                             editingTransaction = item
+                            transactionPrefill = null
                             initialSheetType = item.transaction.type
+                            showAddTransactionSheet = true
+                        },
+                        onMarkAsRefund = { item ->
+                            editingTransaction = null
+                            transactionPrefill = RefundDraftBuilder.build(
+                                originalTx = item,
+                                incomeCategories = viewModel.incomeCategories.value
+                            )
+                            initialSheetType = TransactionType.INCOME
                             showAddTransactionSheet = true
                         }
                     )
@@ -223,6 +238,7 @@ fun MainScreen(
                         onOpenInsights = { showInsightsScreen = true },
                         onEditTransaction = { item ->
                             editingTransaction = item
+                            transactionPrefill = null
                             initialSheetType = item.transaction.type
                             showAddTransactionSheet = true
                         }
@@ -232,6 +248,7 @@ fun MainScreen(
                         viewModel = viewModel,
                         onEditTransaction = { item ->
                             editingTransaction = item
+                            transactionPrefill = null
                             initialSheetType = item.transaction.type
                             showAddTransactionSheet = true
                         },
@@ -249,6 +266,7 @@ fun MainScreen(
                         viewModel = viewModel,
                         onEditTransaction = { item ->
                             editingTransaction = item
+                            transactionPrefill = null
                             initialSheetType = item.transaction.type
                             showAddTransactionSheet = true
                         },
@@ -277,18 +295,22 @@ fun MainScreen(
             viewModel = viewModel,
             existingTx = editingTransaction,
             initialType = initialSheetType,
+            prefill = transactionPrefill,
             onDismiss = {
                 showAddTransactionSheet = false
                 editingTransaction = null
+                transactionPrefill = null
             },
             onNavigateToAccountTypes = {
                 showAddTransactionSheet = false
                 editingTransaction = null
+                transactionPrefill = null
                 navigateToSettings(SettingsSubScreen.ACCOUNT_TYPES)
             },
             onNavigateToInstitutions = { kind ->
                 showAddTransactionSheet = false
                 editingTransaction = null
+                transactionPrefill = null
                 navigateToSettings(
                     if (kind == InstitutionKind.PLATFORM) SettingsSubScreen.PLATFORMS else SettingsSubScreen.BANKS
                 )
@@ -302,6 +324,7 @@ fun MainScreen(
             onBack = { showInsightsScreen = false },
             onEditTransaction = { item ->
                 editingTransaction = item
+                transactionPrefill = null
                 initialSheetType = item.transaction.type
                 showAddTransactionSheet = true
             }

@@ -39,10 +39,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,9 @@ import com.moneymanager.app.data.local.entity.*
 import com.moneymanager.app.domain.CurrencyFormatter
 import com.moneymanager.app.domain.NoteSuggestion
 import com.moneymanager.app.domain.NoteSuggestionEngine
+import com.moneymanager.app.domain.PendingRefundCategorySpec
+import com.moneymanager.app.domain.RefundDraftBuilder
+import com.moneymanager.app.domain.TransactionPrefill
 import com.moneymanager.app.ui.components.*
 import com.moneymanager.app.ui.main.MainViewModel
 import com.moneymanager.app.ui.theme.*
@@ -78,6 +83,7 @@ fun AddEditTransactionSheet(
     viewModel: MainViewModel,
     existingTx: TransactionWithDetails? = null,
     initialType: TransactionType = TransactionType.EXPENSE,
+    prefill: TransactionPrefill? = null,
     onDismiss: () -> Unit,
     onNavigateToAccountTypes: () -> Unit = {},
     onNavigateToInstitutions: (InstitutionKind) -> Unit = {}
@@ -108,46 +114,71 @@ fun AddEditTransactionSheet(
     val allTransactions by viewModel.allTransactionsUnfiltered.collectAsState()
     val allTags by viewModel.allTags.collectAsState()
 
-    var selectedType by remember(existingTx, initialType) {
-        mutableStateOf(existingTx?.transaction?.type ?: initialType)
+    val activePrefill = if (existingTx == null) prefill else null
+    val formKey = existingTx?.transaction?.uid ?: activePrefill?.key
+
+    var selectedType by remember(existingTx, activePrefill, initialType) {
+        mutableStateOf(existingTx?.transaction?.type ?: activePrefill?.type ?: initialType)
     }
 
-    var isAdjustmentNegative by remember(existingTx?.transaction?.uid) {
+    var isAdjustmentNegative by remember(formKey) {
         mutableStateOf(
             existingTx?.let { it.transaction.type == TransactionType.ADJUSTMENT && it.transaction.accountAmount < 0 } ?: false
         )
     }
 
-    var amountStr by remember(existingTx?.transaction?.uid) {
-        mutableStateOf(
-            existingTx?.let { String.format(Locale.US, "%.2f", abs(it.transaction.accountAmount)) } ?: ""
-        )
+    var amountFieldValue by remember(formKey) {
+        val initialTextFieldValue = when {
+            existingTx != null -> {
+                val text = String.format(Locale.US, "%.2f", abs(existingTx.transaction.accountAmount))
+                TextFieldValue(text = text, selection = TextRange(text.length))
+            }
+            activePrefill?.amount != null -> {
+                val text = RefundDraftBuilder.formatEditableAmount(activePrefill.amount)
+                val selection = if (activePrefill.selectAmountOnOpen) {
+                    TextRange(0, text.length)
+                } else {
+                    TextRange(text.length)
+                }
+                TextFieldValue(text = text, selection = selection)
+            }
+            else -> TextFieldValue("")
+        }
+        mutableStateOf(initialTextFieldValue)
     }
+    val amountStr = amountFieldValue.text
 
-    var selectedAccountUid by remember(existingTx?.transaction?.uid) {
-        mutableStateOf(existingTx?.account?.uid ?: "")
+    var selectedAccountUid by remember(formKey) {
+        mutableStateOf(existingTx?.account?.uid ?: activePrefill?.accountUid ?: "")
     }
-    var selectedToAccountUid by remember(existingTx?.transaction?.uid) {
+    var selectedToAccountUid by remember(formKey) {
         mutableStateOf(existingTx?.toAccount?.uid ?: "")
     }
 
-    var selectedCategoryUid by remember(existingTx?.transaction?.uid) { mutableStateOf(existingTx?.category?.uid) }
-    var selectedCategoryName by remember(existingTx?.transaction?.uid) {
+    var selectedCategoryUid by remember(formKey) {
+        mutableStateOf(existingTx?.category?.uid ?: activePrefill?.categoryUid)
+    }
+    var selectedCategoryName by remember(formKey) {
         mutableStateOf(
             existingTx?.category?.let { cat ->
                 val parent = if (cat.parentUid != null) categoriesMap[cat.parentUid] else null
                 if (parent != null) "${parent.name} / ${cat.name}" else cat.name
-            } ?: ""
+            } ?: activePrefill?.categoryDisplayName ?: ""
         )
     }
-    var selectedCategoryIcon by remember(existingTx?.transaction?.uid) { mutableStateOf(existingTx?.category?.icon ?: "") }
+    var selectedCategoryIcon by remember(formKey) {
+        mutableStateOf(existingTx?.category?.icon ?: activePrefill?.categoryIcon ?: "")
+    }
+    var pendingRefundCategory by remember(formKey) {
+        mutableStateOf<PendingRefundCategorySpec?>(activePrefill?.pendingRefundCategory)
+    }
 
-    var note by remember(existingTx?.transaction?.uid) { mutableStateOf(existingTx?.transaction?.note ?: "") }
-    var description by remember(existingTx?.transaction?.uid) { mutableStateOf(existingTx?.transaction?.description ?: "") }
-    var timestamp by remember(existingTx?.transaction?.uid) { mutableStateOf(existingTx?.transaction?.timestamp ?: System.currentTimeMillis()) }
+    var note by remember(formKey) { mutableStateOf(existingTx?.transaction?.note ?: activePrefill?.note ?: "") }
+    var description by remember(formKey) { mutableStateOf(existingTx?.transaction?.description ?: activePrefill?.description ?: "") }
+    var timestamp by remember(formKey) { mutableStateOf(existingTx?.transaction?.timestamp ?: activePrefill?.timestamp ?: System.currentTimeMillis()) }
 
-    var selectedTagUids by remember(existingTx?.transaction?.uid) {
-        mutableStateOf(existingTx?.tags?.map { it.uid }?.toSet() ?: emptySet())
+    var selectedTagUids by remember(formKey) {
+        mutableStateOf(existingTx?.tags?.map { it.uid }?.toSet() ?: activePrefill?.tagUids ?: emptySet())
     }
     var showAddTagDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
@@ -162,14 +193,14 @@ fun AddEditTransactionSheet(
     var addAccountDefaultType by remember { mutableStateOf(AccountType.SAVINGS) }
     var lastCreatedAccount by remember { mutableStateOf<AccountEntity?>(null) }
 
-    var activeField by remember(existingTx?.transaction?.uid) {
+    var activeField by remember(formKey) {
         mutableStateOf(if (existingTx == null) ActiveTransactionField.AMOUNT else ActiveTransactionField.NONE)
     }
 
     val amountFocusRequester = remember { FocusRequester() }
     val noteFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(existingTx?.transaction?.uid) {
+    LaunchedEffect(formKey) {
         if (existingTx == null) {
             activeField = ActiveTransactionField.AMOUNT
             try {
@@ -199,9 +230,11 @@ fun AddEditTransactionSheet(
         }
     }
 
+    val hasSelectedCategory = selectedCategoryUid != null || pendingRefundCategory != null
+
     fun advanceFromAmount() {
         if (selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME) {
-            if (selectedCategoryUid == null) {
+            if (!hasSelectedCategory) {
                 focusManager.clearFocus()
                 keyboardController?.hide()
                 activeField = ActiveTransactionField.CATEGORY
@@ -283,16 +316,18 @@ fun AddEditTransactionSheet(
             description = description.trim(),
             timestamp = timestamp,
             tags = pickedTags,
-            existingUid = existingTx?.transaction?.uid
+            existingUid = existingTx?.transaction?.uid,
+            pendingRefundCategory = if (selectedCategoryUid == null) pendingRefundCategory else null
         )
 
         if (isContinue) {
-            amountStr = ""
+            amountFieldValue = TextFieldValue("")
             note = ""
             description = ""
             selectedCategoryUid = null
             selectedCategoryName = ""
             selectedCategoryIcon = ""
+            pendingRefundCategory = null
             selectedTagUids = emptySet()
             activeField = ActiveTransactionField.AMOUNT
             amountFocusRequester.requestFocus()
@@ -364,7 +399,11 @@ fun AddEditTransactionSheet(
                 ) {
                 // One UI Sub-Screen Top Bar (Screenshot 2 "< Title")
                 OneUiSubScreenTopBar(
-                    title = if (existingTx != null) "Edit transaction" else "New transaction",
+                    title = when {
+                        existingTx != null -> "Edit transaction"
+                        activePrefill != null -> activePrefill.title
+                        else -> "New transaction"
+                    },
                     onBack = onDismiss,
                     actions = {
                         if (existingTx != null) {
@@ -380,6 +419,7 @@ fun AddEditTransactionSheet(
                 )
 
                 // Type Selector Pill Bar
+                if (activePrefill?.lockType != true) {
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     val types = remember(existingTx) {
                         buildList {
@@ -404,6 +444,7 @@ fun AddEditTransactionSheet(
                                 selectedCategoryUid = null
                                 selectedCategoryName = ""
                                 selectedCategoryIcon = ""
+                                pendingRefundCategory = null
                             } else if (previousType != type) {
                                 val currentCat = selectedCategoryUid?.let { categoriesMap[it] }
                                 val expectedCatType = if (type == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
@@ -411,6 +452,7 @@ fun AddEditTransactionSheet(
                                     selectedCategoryUid = null
                                     selectedCategoryName = ""
                                     selectedCategoryIcon = ""
+                                    pendingRefundCategory = null
                                 }
                             }
 
@@ -428,7 +470,7 @@ fun AddEditTransactionSheet(
                                 ActiveTransactionField.TO_ACCOUNT -> {
                                     if (type == TransactionType.TRANSFER) {
                                         ActiveTransactionField.TO_ACCOUNT
-                                    } else if ((type == TransactionType.EXPENSE || type == TransactionType.INCOME) && selectedCategoryUid == null) {
+                                    } else if ((type == TransactionType.EXPENSE || type == TransactionType.INCOME) && !hasSelectedCategory) {
                                         ActiveTransactionField.CATEGORY
                                     } else {
                                         ActiveTransactionField.NONE
@@ -443,6 +485,7 @@ fun AddEditTransactionSheet(
                         labelProvider = { it.displayName },
                         activeColor = typeColor
                     )
+                }
                 }
 
                 // Scrollable Form Body
@@ -486,8 +529,8 @@ fun AddEditTransactionSheet(
                                 )
 
                                 BasicTextField(
-                                    value = amountStr,
-                                    onValueChange = { amountStr = it },
+                                    value = amountFieldValue,
+                                    onValueChange = { amountFieldValue = it },
                                     modifier = Modifier
                                         .weight(1f)
                                         .focusRequester(amountFocusRequester)
@@ -523,7 +566,7 @@ fun AddEditTransactionSheet(
 
                                 if (amountStr.isNotEmpty()) {
                                     IconButton(
-                                        onClick = { amountStr = "" },
+                                        onClick = { amountFieldValue = TextFieldValue("") },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(
@@ -853,13 +896,14 @@ fun AddEditTransactionSheet(
 
                     // 4. Bottom Action Pill Buttons (Borderless One UI Capsules)
                     item {
+                        val showContinueButton = existingTx == null && (activePrefill?.showContinueButton ?: true)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp, bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (existingTx == null) {
+                            if (showContinueButton) {
                                 Surface(
                                     modifier = Modifier
                                         .weight(0.38f)
@@ -884,7 +928,7 @@ fun AddEditTransactionSheet(
 
                             Surface(
                                 modifier = Modifier
-                                    .weight(if (existingTx == null) 0.62f else 1f)
+                                    .weight(if (showContinueButton) 0.62f else 1f)
                                     .height(44.dp)
                                     .clip(CircleShape)
                                     .clickable { executeSave(isContinue = false) },
@@ -923,7 +967,7 @@ fun AddEditTransactionSheet(
                         },
                         onPick = { suggestion ->
                             note = suggestion.note
-                            if (selectedCategoryUid == null && (selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME)) {
+                            if (!hasSelectedCategory && (selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME)) {
                                 val catUid = if (selectedType == TransactionType.EXPENSE) {
                                     suggestion.lastExpenseCategoryUid
                                 } else {
@@ -935,6 +979,7 @@ fun AddEditTransactionSheet(
                                     val parent = if (cat.parentUid != null) categoriesMap[cat.parentUid] else null
                                     selectedCategoryName = if (parent != null) "${parent.name} / ${cat.name}" else cat.name
                                     selectedCategoryIcon = cat.icon
+                                    pendingRefundCategory = null
                                 }
                             }
                             focusManager.clearFocus()
@@ -1008,6 +1053,7 @@ fun AddEditTransactionSheet(
                                             selectedCategoryUid = uid
                                             selectedCategoryName = name
                                             selectedCategoryIcon = icon
+                                            pendingRefundCategory = null
                                             categoryDrillDownParent = null
 
                                             if (selectedAccountUid.isBlank()) {
@@ -1050,7 +1096,7 @@ fun AddEditTransactionSheet(
 
                                             if (selectedType == TransactionType.TRANSFER && selectedToAccountUid.isBlank()) {
                                                 activeField = ActiveTransactionField.TO_ACCOUNT
-                                            } else if ((selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME) && selectedCategoryUid == null) {
+                                            } else if ((selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME) && !hasSelectedCategory) {
                                                 activeField = ActiveTransactionField.CATEGORY
                                             } else {
                                                 activeField = ActiveTransactionField.NOTE
@@ -1113,6 +1159,7 @@ fun AddEditTransactionSheet(
             onSave = { newCat ->
                 viewModel.saveCategory(newCat)
                 selectedCategoryUid = newCat.uid
+                pendingRefundCategory = null
                 if (newCat.parentUid != null) {
                     val parent = categoriesMap[newCat.parentUid]
                     val pName = parent?.name ?: parentNameForNewCategory ?: ""
@@ -1156,7 +1203,7 @@ fun AddEditTransactionSheet(
                     selectedAccountUid = newAccount.uid
                     if (selectedType == TransactionType.TRANSFER && selectedToAccountUid.isBlank()) {
                         activeField = ActiveTransactionField.TO_ACCOUNT
-                    } else if ((selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME) && selectedCategoryUid == null) {
+                    } else if ((selectedType == TransactionType.EXPENSE || selectedType == TransactionType.INCOME) && !hasSelectedCategory) {
                         activeField = ActiveTransactionField.CATEGORY
                     } else {
                         activeField = ActiveTransactionField.NOTE

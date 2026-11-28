@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import com.moneymanager.app.domain.DomainValidator
+import com.moneymanager.app.domain.PendingRefundCategorySpec
+import com.moneymanager.app.domain.RefundDraftBuilder
 import com.moneymanager.app.domain.statement.core.StatementEntityMapper
 import java.io.File
 import java.time.LocalDate
@@ -261,6 +263,63 @@ class MoneyManagerRepository(
         val existing = dao.getCategoryById(uid)
         require(existing != null && !existing.isDeleted) { "Category not found or already deleted" }
         dao.softDeleteCategory(uid)
+    }
+
+    /**
+     * Resolves an Income "Refund" / "Refunds" root category and optional matching Income subcategory,
+     * creating any missing active records only when the transaction is saved.
+     */
+    suspend fun resolveOrCreateRefundCategory(spec: PendingRefundCategorySpec): String {
+        val activeCategories = dao.getAllCategoriesRaw().filter { !it.isDeleted }
+        var parent = spec.existingParentUid?.let { uid ->
+            activeCategories.firstOrNull {
+                it.uid == uid && it.type == CategoryType.INCOME && it.parentUid == null
+            }
+        } ?: activeCategories.firstOrNull {
+            it.type == CategoryType.INCOME &&
+                it.parentUid == null &&
+                RefundDraftBuilder.isRefundCategoryName(it.name)
+        }
+
+        if (parent == null) {
+            val nextSortOrder = (activeCategories
+                .filter { it.type == CategoryType.INCOME && it.parentUid == null }
+                .maxOfOrNull { it.sortOrder } ?: 0) + 1
+            val newParent = CategoryEntity(
+                uid = UUID.randomUUID().toString(),
+                name = spec.parentName.trim().ifEmpty { "Refund" },
+                type = CategoryType.INCOME,
+                parentUid = null,
+                icon = "↩️",
+                sortOrder = nextSortOrder
+            )
+            saveCategory(newParent)
+            parent = newParent
+        }
+
+        val targetSubName = spec.subcategoryName?.trim()?.takeIf { it.isNotEmpty() } ?: return parent.uid
+        val existingSub = activeCategories.firstOrNull {
+            it.type == CategoryType.INCOME &&
+                it.parentUid == parent.uid &&
+                it.name.trim().equals(targetSubName, ignoreCase = true)
+        }
+        if (existingSub != null) {
+            return existingSub.uid
+        }
+
+        val nextSubSortOrder = (activeCategories
+            .filter { it.parentUid == parent.uid }
+            .maxOfOrNull { it.sortOrder } ?: 0) + 1
+        val newSub = CategoryEntity(
+            uid = UUID.randomUUID().toString(),
+            name = targetSubName,
+            type = CategoryType.INCOME,
+            parentUid = parent.uid,
+            icon = spec.subcategoryIcon.ifBlank { "🏷️" },
+            sortOrder = nextSubSortOrder
+        )
+        saveCategory(newSub)
+        return newSub.uid
     }
 
     // --- Tags ---

@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
@@ -72,7 +73,8 @@ enum class DailySubTab(val title: String) {
 @Composable
 fun TransactionsScreen(
     viewModel: MainViewModel,
-    onEditTransaction: (TransactionWithDetails) -> Unit
+    onEditTransaction: (TransactionWithDetails) -> Unit,
+    onMarkAsRefund: (TransactionWithDetails) -> Unit = {}
 ) {
     val selectedYm by viewModel.selectedYearMonth.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
@@ -136,6 +138,10 @@ fun TransactionsScreen(
             onTransactionClick = { tx ->
                 isSearchScreenOpen = false
                 onEditTransaction(tx)
+            },
+            onMarkAsRefund = { tx ->
+                isSearchScreenOpen = false
+                onMarkAsRefund(tx)
             },
             onBack = {
                 isSearchScreenOpen = false
@@ -554,11 +560,12 @@ fun TransactionsScreen(
                                     OneUiInsetDivider(startIndent = 0.dp)
 
                                     dayTxs.forEachIndexed { index, item ->
-                                        OneUiTransactionRowItem(
+                                        DashboardTransactionRow(
                                             item = item,
                                             categoriesMap = categoriesMap,
                                             colorIndex = index,
-                                            onClick = { onEditTransaction(item) }
+                                            onClick = { onEditTransaction(item) },
+                                            onMarkAsRefund = onMarkAsRefund
                                         )
 
                                         if (index < dayTxs.lastIndex) {
@@ -593,12 +600,13 @@ fun TransactionsScreen(
                                     )
                                 } else {
                                     notedTxs.take(25).forEachIndexed { idx, item ->
-                                        OneUiTransactionRowItem(
+                                        DashboardTransactionRow(
                                             item = item,
                                             categoriesMap = categoriesMap,
                                             colorIndex = idx,
                                             showDate = true,
-                                            onClick = { onEditTransaction(item) }
+                                            onClick = { onEditTransaction(item) },
+                                            onMarkAsRefund = onMarkAsRefund
                                         )
                                         if (idx < notedTxs.take(25).lastIndex) {
                                             OneUiInsetDivider(startIndent = 18.dp)
@@ -699,6 +707,7 @@ private enum class FilterSheetType {
 fun OneUiSearchAndFilterScreen(
     viewModel: MainViewModel,
     onTransactionClick: (TransactionWithDetails) -> Unit,
+    onMarkAsRefund: (TransactionWithDetails) -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1147,11 +1156,12 @@ fun OneUiSearchAndFilterScreen(
                             OneUiInsetDivider(startIndent = 0.dp)
 
                             dayTxs.forEachIndexed { index, item ->
-                                OneUiTransactionRowItem(
+                                DashboardTransactionRow(
                                     item = item,
                                     categoriesMap = categoriesMap,
                                     colorIndex = index,
-                                    onClick = { onTransactionClick(item) }
+                                    onClick = { onTransactionClick(item) },
+                                    onMarkAsRefund = onMarkAsRefund
                                 )
 
                                 if (index < dayTxs.lastIndex) {
@@ -1307,6 +1317,65 @@ fun OneUiSearchAndFilterScreen(
                 )
             }
             null -> {}
+        }
+    }
+}
+
+@Composable
+private fun DashboardTransactionRow(
+    item: TransactionWithDetails,
+    categoriesMap: Map<String, CategoryEntity>,
+    colorIndex: Int,
+    showDate: Boolean = false,
+    onClick: () -> Unit,
+    onMarkAsRefund: (TransactionWithDetails) -> Unit
+) {
+    var showContextMenu by remember(item.transaction.uid) { mutableStateOf(false) }
+    val canMarkAsRefund = item.transaction.type == TransactionType.EXPENSE
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OneUiTransactionRowItem(
+            item = item,
+            categoriesMap = categoriesMap,
+            colorIndex = colorIndex,
+            showDate = showDate,
+            onClick = onClick,
+            onLongClick = if (canMarkAsRefund) {
+                { showContextMenu = true }
+            } else {
+                null
+            }
+        )
+
+        if (canMarkAsRefund) {
+            DropdownMenu(
+                expanded = showContextMenu,
+                onDismissRequest = { showContextMenu = false },
+                containerColor = OneUiTheme.colors.surfaceElevated,
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Mark as refund",
+                            color = OneUiTheme.colors.textPrimary,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Mark as refund",
+                            tint = OneUiTheme.colors.income,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        showContextMenu = false
+                        onMarkAsRefund(item)
+                    }
+                )
+            }
         }
     }
 }

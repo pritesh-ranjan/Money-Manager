@@ -17,6 +17,7 @@ import com.moneymanager.app.data.local.entity.CategoryType
 import com.moneymanager.app.data.local.entity.CurrencyEntity
 import com.moneymanager.app.data.local.entity.InstitutionEntity
 import com.moneymanager.app.data.local.entity.InstitutionKind
+import com.moneymanager.app.data.local.entity.TagEntity
 import com.moneymanager.app.data.local.entity.TransactionType
 import com.moneymanager.app.domain.insights.InsightPreferencesManager
 import com.moneymanager.app.domain.statement.core.StatementParserRegistry
@@ -46,6 +47,11 @@ class MainScreenUiTest {
         InsightPreferencesManager.init(app)
 
         val database = AppDatabase.getDatabase(app)
+        runBlocking {
+            // Trigger DB open/onCreate and let initial DatabaseCallback finish before clearing
+            database.moneyManagerDao().getAllCurrenciesRaw()
+            kotlinx.coroutines.delay(300)
+        }
         database.clearAllTables()
         runBlocking {
             val dao = database.moneyManagerDao()
@@ -87,7 +93,8 @@ class MainScreenUiTest {
             )
             dao.insertCategories(
                 listOf(
-                    CategoryEntity("CAT_FOOD", "Food & Dining", CategoryType.EXPENSE, null, "🍜", 1)
+                    CategoryEntity("CAT_FOOD", "Food & Dining", CategoryType.EXPENSE, null, "🍜", 1),
+                    CategoryEntity("CAT_FOOD_DELIVERY", "Food Delivery", CategoryType.EXPENSE, "CAT_FOOD", "🛵", 1)
                 )
             )
         }
@@ -320,6 +327,128 @@ class MainScreenUiTest {
         // Dismiss sheet via Close button
         composeTestRule.onNodeWithText("Close").performClick()
         composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun testLongPressExpenseMarkAsRefundWorkflow() {
+        viewModel.saveTransaction(
+            type = TransactionType.EXPENSE,
+            accountUid = "ACC_SAVINGS",
+            amount = 650.0,
+            currencyUid = "CURRENCY_INR",
+            categoryUid = "CAT_FOOD_DELIVERY",
+            note = "Swiggy Order",
+            description = "Spicy biryani",
+            tags = listOf(TagEntity("TAG_FOOD", "Takeout"))
+        )
+
+        setMainContent()
+
+        composeTestRule.waitUntil(10_000) {
+            composeTestRule.onAllNodes(hasText("Swiggy Order", substring = true) and hasClickAction())
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Long-press the expense row to open the context menu
+        composeTestRule.onNode(hasText("Swiggy Order", substring = true) and hasClickAction())
+            .performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("Mark as refund").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Mark as refund").performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify Refund dialog opened with locked Income UI and prefilled fields
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("Refund").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Refund").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Refund / Food Delivery", substring = true).assertIsDisplayed()
+        composeTestRule.onNode(hasText("Swiggy Order") and hasSetTextAction()).assertIsDisplayed()
+        composeTestRule.onNode(hasText("Spicy biryani") and hasSetTextAction()).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Continue").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Transfer").assertDoesNotExist()
+
+        // Edit the prefilled amount for a partial refund
+        composeTestRule.onNode(hasText("650") and hasSetTextAction())
+            .performTextReplacement("300")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodes(hasScrollAction()).onLast().performScrollToNode(hasText("Save"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Save").performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify dialog dismissed and both the untouched original expense and new refund exist
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty() &&
+                composeTestRule.onAllNodes(hasText("+₹300.00")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onAllNodes(hasText("+₹300.00")).onFirst().assertIsDisplayed()
+        composeTestRule.onNode(hasText("Swiggy Order") and hasClickAction()).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Refund").assertIsDisplayed()
+        composeTestRule.onAllNodes(hasText("-₹650.00")).onFirst().assertIsDisplayed()
+
+        // Tap the original expense row and verify all its original fields remained completely untouched
+        composeTestRule.onNode(hasText("Swiggy Order Spicy biryani") and hasClickAction()).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("Edit transaction").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNode(hasText("650.00") and hasSetTextAction()).assertIsDisplayed()
+        composeTestRule.onNode(hasText("Swiggy Order") and hasSetTextAction()).assertIsDisplayed()
+        composeTestRule.onNode(hasText("Spicy biryani") and hasSetTextAction()).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Food & Dining / Food Delivery", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun testAddNewExpenseViaFabWorkflow() {
+        setMainContent()
+
+        composeTestRule.onNodeWithContentDescription("Add Transaction").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("New transaction").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Enter amount in the focused amount field
+        composeTestRule.onAllNodes(hasSetTextAction())[0].performTextInput("250")
+        composeTestRule.waitForIdle()
+
+        // Pick Category -> Subcategory (auto-advances to Account picker)
+        composeTestRule.onNodeWithText("Select category").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithText("Food & Dining").onLast().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Food Delivery").performClick()
+        composeTestRule.waitForIdle()
+
+        // Pick Account in the auto-opened Account picker
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("Primary Savings Bank").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onAllNodesWithText("Primary Savings Bank").onLast().performClick()
+        composeTestRule.waitForIdle()
+
+        // Enter Note
+        composeTestRule.onAllNodes(hasSetTextAction())[1].performTextInput("Coffee Shop")
+        composeTestRule.waitForIdle()
+
+        // Scroll to Save and tap it
+        composeTestRule.onAllNodes(hasScrollAction()).onLast().performScrollToNode(hasText("Save"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Save").performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify dialog dismissed and new expense appears on Dashboard
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodesWithText("New transaction").fetchSemanticsNodes().isEmpty() &&
+                composeTestRule.onAllNodes(hasText("Coffee Shop") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNode(hasText("Coffee Shop") and hasClickAction()).assertIsDisplayed()
+        composeTestRule.onAllNodes(hasText("-₹250.00")).onFirst().assertIsDisplayed()
     }
 
     private fun assertTrue(message: String, condition: Boolean) {

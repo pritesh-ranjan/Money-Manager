@@ -29,6 +29,7 @@ import com.moneymanager.app.domain.CreditCardCycleSummary
 import com.moneymanager.app.domain.MonthlyMoneyStory
 import com.moneymanager.app.domain.MonthlyMoneyStoryEngine
 import com.moneymanager.app.domain.NetWorthSummary
+import com.moneymanager.app.domain.PendingRefundCategorySpec
 import com.moneymanager.app.domain.insights.DetectorConfig
 import com.moneymanager.app.domain.insights.InsightPreferencesManager
 import com.moneymanager.app.domain.rules.RuleEvaluationEngine
@@ -687,10 +688,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         description: String = "",
         timestamp: Long = System.currentTimeMillis(),
         tags: List<TagEntity> = emptyList(),
-        existingUid: String? = null
+        existingUid: String? = null,
+        pendingRefundCategory: PendingRefundCategorySpec? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val resolvedCategoryUid = if (categoryUid == null && pendingRefundCategory != null && type == TransactionType.INCOME) {
+                    repository.resolveOrCreateRefundCategory(pendingRefundCategory)
+                } else {
+                    categoryUid
+                }
                 val currencies = allCurrencies.value
                 val currency = currencies.firstOrNull { it.uid == currencyUid }
                 val rate = currency?.rateToBase ?: 1.0
@@ -706,7 +713,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     accountUid = accountUid,
                     toAccountUid = toAccountUid,
                     toAccountAmount = null,
-                    categoryUid = categoryUid,
+                    categoryUid = resolvedCategoryUid,
                     note = note,
                     description = description,
                     timestamp = timestamp
